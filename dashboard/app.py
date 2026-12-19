@@ -71,12 +71,32 @@ def _load_from_local_demo(data_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, p
     return _read(click_path), _read(market_path), _read(dlq_path), "Local Demo JSON"
 
 
+def _load_from_sqlite(db_path: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str]:
+    from warehouse.sqlite_store import SQLiteWarehouse
+
+    store = SQLiteWarehouse(db_path)
+    click_df = pd.DataFrame(
+        store.query_table("gold_clickstream_5m", "window_end DESC, gross_revenue DESC", limit=500)
+    )
+    market_df = pd.DataFrame(
+        store.query_table("gold_market_ohlcv_5m", "window_end DESC, symbol ASC", limit=500)
+    )
+    dlq_df = pd.DataFrame(
+        store.query_table("gold_dlq_summary_5m", "window_end DESC, error_count DESC", limit=200)
+    )
+    return click_df, market_df, dlq_df, f"SQLite ({db_path.name})"
+
+
 def load_data() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str]:
     settings = load_settings()
-    try:
-        return _load_from_postgres(settings.postgres_dsn)
-    except Exception:
-        return _load_from_local_demo(settings.data_dir)
+    if settings.warehouse_backend == "postgres":
+        try:
+            return _load_from_postgres(settings.postgres_dsn)
+        except Exception:
+            pass
+    if settings.sqlite_db_path.exists():
+        return _load_from_sqlite(settings.sqlite_db_path)
+    return _load_from_local_demo(settings.data_dir)
 
 
 def main() -> None:
@@ -96,8 +116,9 @@ def main() -> None:
 
     if click_df.empty and market_df.empty and dlq_df.empty:
         st.warning(
-            "No Gold-layer metrics found yet. Start the stack with `docker compose up --build` "
-            "or run `python -m scripts.run_local_demo` to generate sample data."
+            "No Gold-layer metrics found yet. Start the local pipeline with "
+            "`python -m scripts.run_pipeline --batches 5` (no Docker needed) "
+            "or `python -m scripts.run_local_demo` to generate sample data."
         )
         return
 

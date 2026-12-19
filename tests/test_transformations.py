@@ -184,3 +184,80 @@ def test_end_to_end_local_demo_smoke(tmp_path: Path):
     assert (tmp_path / "gold_clickstream_5m.json").exists()
     assert (tmp_path / "gold_market_ohlcv_5m.json").exists()
     assert (tmp_path / "gold_dlq_summary_5m.json").exists()
+
+
+def test_local_topic_broker_offsets_and_replay(tmp_path: Path):
+    from broker.local_broker import LocalTopicBroker
+
+    broker = LocalTopicBroker(tmp_path / "broker.db")
+    off1 = broker.publish("clickstream.raw", "PROD-101", '{"id": 1}')
+    off2 = broker.publish("clickstream.raw", "PROD-102", '{"id": 2}')
+    broker.publish("market.raw", "AAPL", '{"id": 3}')
+
+    assert off2 > off1
+    assert broker.count("clickstream.raw") == 2
+    assert broker.count("market.raw") == 1
+
+    # Replay from offset 0 returns all messages for topic
+    all_click = broker.poll("clickstream.raw", after_offset=0)
+    assert len(all_click) == 2
+
+    # Polling after off1 returns only off2
+    after_first = broker.poll("clickstream.raw", after_offset=off1)
+    assert len(after_first) == 1
+    assert after_first[0].offset == off2
+
+
+def test_sqlite_warehouse_idempotent_upsert_and_checkpoint(tmp_path: Path):
+    from warehouse.sqlite_store import SQLiteWarehouse
+
+    store = SQLiteWarehouse(tmp_path / "pulsestream.db")
+    store.set_checkpoint("bronze:clickstream.raw", 42)
+    assert store.get_checkpoint("bronze:clickstream.raw") == 42
+    assert store.get_checkpoint("bronze:missing") == 0
+
+    row = {
+        "window_start": "2026-01-01T12:00:00+00:00",
+        "window_end": "2026-01-01T12:05:00+00:00",
+        "product_id": "PROD-101",
+        "category": "electronics",
+        "total_events": 3,
+        "view_count": 2,
+        "add_to_cart_count": 0,
+        "purchase_count": 1,
+        "unique_users": 2,
+        "gross_revenue": 100.0,
+        "avg_price": 50.0,
+        "conversion_rate": 0.5,
+        "avg_latency_ms": 12.0,
+    }
+    store.upsert_clickstream_gold([row])
+    updated = dict(row, total_events=5, gross_revenue=250.0)
+    store.upsert_clickstream_gold([updated])
+
+    rows = store.query_table("gold_clickstream_5m", "window_end DESC")
+    assert len(rows) == 1
+    assert rows[0]["total_events"] == 5
+    assert rows[0]["gross_revenue"] == 250.0
+
+
+def test_zero_docker_streaming_pipeline_end_to_end(tmp_path: Path):
+    from scripts.run_pipeline import run_pipeline
+    from warehouse.sqlite_store import SQLiteWarehouse
+
+    totals = run_pipeline(
+        events_per_batch=40,
+        interval_seconds=0.0,
+        max_batches=3,
+        data_dir=tmp_path,
+        reset=True,
+    )
+    assert totals["batches"] == 3
+    assert totals["bronze_ingested"] == 120
+    assert totals["silver_valid"] > 0
+
+    store = SQLiteWarehouse(tmp_path / "warehouse" / "pulsestream.db")
+    assert store.get_checkpoint("bronze:clickstream.raw") > 0
+    assert store.get_checkpoint("bronze:market.raw") > 0
+    assert len(store.query_table("gold_clickstream_5m", "window_end DESC")) > 0
+    assert len(store.query_table("gold_market_ohlcv_5m", "window_end DESC")) > 0

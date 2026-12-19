@@ -33,12 +33,23 @@ class Settings:
     late_event_rate: float = float(os.getenv("LATE_EVENT_RATE", "0.08"))
     malformed_rate: float = float(os.getenv("MALFORMED_RATE", "0.05"))
 
-    # PostgreSQL warehouse
+    # Analytical warehouse backend ("sqlite" default, or "postgres")
+    warehouse_backend: str = os.getenv("WAREHOUSE_BACKEND", "sqlite").lower()
+
+    # PostgreSQL warehouse (optional scale-out backend)
     postgres_host: str = os.getenv("POSTGRES_HOST", "localhost")
     postgres_port: int = int(os.getenv("POSTGRES_PORT", "5432"))
     postgres_db: str = os.getenv("POSTGRES_DB", "pulsestream")
     postgres_user: str = os.getenv("POSTGRES_USER", "pulsestream")
     postgres_password: str = os.getenv("POSTGRES_PASSWORD", "pulsestream_dev")
+
+    @property
+    def broker_db_path(self) -> Path:
+        return self.data_dir / "warehouse" / "broker.db"
+
+    @property
+    def sqlite_db_path(self) -> Path:
+        return self.data_dir / "warehouse" / "pulsestream.db"
 
     @property
     def bronze_clickstream_path(self) -> str:
