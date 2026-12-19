@@ -1,10 +1,10 @@
-# ⚡ PulseStream — Real-Time Clickstream & Market Data Pipeline (Zero-Docker)
+# ⚡ PulseStream — Real-Time Clickstream & Market Data Pipeline
 
 PulseStream is an end-to-end **real-time streaming & lakehouse data engineering pipeline** built on the **Medallion Architecture (Bronze → Silver → Gold)** that runs **100% locally with Python + SQLite — no Docker required**.
 
-It continuously ingests simulated e-commerce clickstream events and stock/crypto market ticks into an offset-addressable append-only topic broker, enforces strict schemas, quarantines corrupt records into a **Dead-Letter Queue (DLQ)**, handles late-arriving data with **watermarks**, deduplicates events, computes **5-minute tumbling window aggregations** (funnel KPIs, revenue, OHLCV candles, VWAP), and upserts clean analytics idempotently into a **SQLite WAL** warehouse ready for a live **Streamlit** dashboard.
+It continuously ingests clickstream events and stock/crypto market ticks into an offset-addressable append-only topic broker, enforces strict schemas, quarantines bad records into a **Dead-Letter Queue (DLQ)**, handles late-arriving data with **watermarks**, deduplicates events, computes **5-minute tumbling window aggregations** (funnel KPIs, revenue, OHLCV candles, VWAP), and upserts clean analytics idempotently into a **SQLite WAL** warehouse ready for a live **Streamlit** dashboard.
 
-Optional **Apache Kafka**, **PySpark Structured Streaming**, and **PostgreSQL** modules are also included for scale-out deployment (native or cloud-hosted, without Docker).
+> **Bring your own data?** Yes! You can feed CSV/JSONL files, REST APIs, or live WebSockets into the broker and add custom filter rules. See [docs/data-sources-and-filtering.md](docs/data-sources-and-filtering.md).
 
 ---
 
@@ -12,7 +12,7 @@ Optional **Apache Kafka**, **PySpark Structured Streaming**, and **PostgreSQL** 
 
 ```mermaid
 flowchart LR
-    P["Python Event Producer\n(Clickstream + Market Ticks\n+ Chaos Injection)"]
+    P["Data Source\n(Built-in Simulator or\nYour CSV / API / WebSocket)"]
     B0["LocalTopicBroker\n(SQLite WAL Append-Only Log\nOffset Replayable)"]
     B["Bronze Layer\n(Raw JSONL Audit Files\nPartitioned by Date)"]
     S["Silver Layer\n(Strict Schema | 10m Watermark | Dedup)"]
@@ -30,11 +30,41 @@ flowchart LR
 
 ---
 
-## 🎯 Business Problems Solved
+## 📚 Documentation
 
-- **Latency**: Replaces slow daily batch jobs with continuous micro-batch streaming so spikes, anomalies, and conversions surface in seconds.
-- **Messy Live Data**: Real-time streams contain malformed JSON, duplicate `event_id`s, and late-arriving packets. PulseStream isolates bad payloads to a DLQ, deduplicates within watermark bounds, and keeps pipelines running without crashing.
-- **Query Cost & Speed**: Pre-aggregated 5-minute Gold tables keep analytics queries fast and inexpensive compared to scanning raw JSON logs.
+| Guide | What You'll Learn |
+| :--- | :--- |
+| [Architecture Deep Dive](docs/architecture.md) | Bronze → Silver → Gold layers, checkpoints, watermarking, dedup, DLQ, and scale-out mapping |
+| [Data Sources & Filtering](docs/data-sources-and-filtering.md) | How to plug in your own CSV/JSONL/API/WebSocket data and customize filtering rules |
+| [Data Dictionary & SQL](docs/data-dictionary.md) | Field-by-field input schemas, Gold tables, and ready-to-run SQL queries |
+| [Troubleshooting & FAQ](docs/troubleshooting-and-faq.md) | Common fixes, reset commands, and interview talking points |
+
+---
+
+## 🚀 Quickstart (No Docker Needed)
+
+### 1. Run the streaming pipeline locally
+Uses only Python stdlib (`sqlite3`, `json`, `datetime`, etc.):
+
+```bash
+# Run 5 micro-batches (50 events/batch) and populate data/warehouse/pulsestream.db
+python -m scripts.run_pipeline --batches 5 --batch-size 50 --interval 0.5 --reset
+
+# Or run continuously (Ctrl+C to stop cleanly)
+python -m scripts.run_pipeline --batch-size 50 --interval 2
+```
+
+### 2. Launch the live dashboard
+```bash
+pip install streamlit plotly pandas
+streamlit run dashboard/app.py
+```
+
+### 3. Run automated tests & benchmark
+```bash
+python -m pytest -v
+python -m scripts.benchmark --events 5000
+```
 
 ---
 
@@ -47,17 +77,17 @@ flowchart LR
 | Lakehouse Layers | Date-partitioned JSONL (Bronze / Silver / DLQ / Gold) | Parquet / Delta Lake |
 | Analytical Warehouse | **SQLite WAL** (`data/warehouse/pulsestream.db`) | PostgreSQL 16 (`sql/init.sql`) |
 | Visualization | Streamlit + Plotly (`dashboard/app.py`) | Streamlit + Plotly / BI tools |
-| Testing | `pytest` | `pytest` |
+| Testing | `pytest` (11 unit & integration tests) | `pytest` |
 
 ---
 
 ## 🛡️ Engineering Best Practices
 
 - **Watermarking & Late Data Handling**: 10-minute watermark threshold (`WATERMARK_DELAY`) accepts delayed events while dropping overly stale records.
-- **Fault Tolerance & Checkpointing**: Consumer offsets are persisted in `pipeline_checkpoints` **only after** Silver and Gold writes commit, preventing data loss on restart.
-- **Dead-Letter Queue (DLQ)**: Corrupt JSON, missing required fields, negative prices/volumes, invalid bid/ask spreads, and unsupported schema versions are quarantined with an explicit `error_reason`.
-- **Schema Enforcement**: Shared schema contracts in `producer/schemas.py` keep the producer, local engine, unit tests, and PySpark `StructType` definitions single-sourced.
-- **Idempotent Warehouse Sync**: Gold micro-batches upsert into SQLite (and PostgreSQL) via `INSERT ... ON CONFLICT (...) DO UPDATE`.
+- **Fault Tolerance & Checkpointing**: Consumer offsets are committed to `pipeline_checkpoints` **only after** Silver and Gold writes succeed.
+- **Dead-Letter Queue (DLQ)**: Corrupt JSON, missing fields, negative prices/volumes, invalid bid/ask spreads, and unsupported schema versions are quarantined with an explicit `error_reason`.
+- **Schema Enforcement**: Shared contracts in `producer/schemas.py` keep the producer, local engine, unit tests, and PySpark `StructType` definitions single-sourced.
+- **Idempotent Warehouse Sync**: Gold micro-batches upsert via `INSERT ... ON CONFLICT (...) DO UPDATE` so re-runs never create duplicate rows.
 
 ---
 
@@ -65,30 +95,35 @@ flowchart LR
 
 ```text
 PulseStream/
+├── docs/
+│   ├── architecture.md               # Medallion architecture & fault-tolerance deep dive
+│   ├── data-sources-and-filtering.md # Custom sources & filtering guide
+│   ├── data-dictionary.md            # Schemas, Gold tables & SQL queries
+│   └── troubleshooting-and-faq.md    # Fixes & interview talking points
 ├── broker/
-│   └── local_broker.py           # Zero-Docker offset-addressable topic broker (SQLite WAL)
+│   └── local_broker.py               # Zero-Docker offset-addressable topic broker (SQLite WAL)
 ├── warehouse/
-│   └── sqlite_store.py           # SQLite Gold warehouse + idempotent upserts + checkpoints
+│   └── sqlite_store.py               # SQLite Gold warehouse + idempotent upserts + checkpoints
 ├── config/
-│   └── settings.py               # Centralized env-driven Settings
+│   └── settings.py                   # Centralized env-driven Settings
 ├── producer/
-│   ├── schemas.py                # Strict validators & PySpark StructType builders
-│   └── stream_producer.py        # Clickstream/market event producer with chaos injection
+│   ├── schemas.py                    # Strict validators & PySpark StructType builders
+│   └── stream_producer.py            # Clickstream/market event producer with chaos injection
 ├── scripts/
-│   ├── run_pipeline.py           # One-command zero-Docker streaming Medallion pipeline
-│   ├── run_local_demo.py         # Pure-Python transformation & aggregation simulator
-│   └── benchmark.py              # Throughput & simulated lag benchmark
+│   ├── run_pipeline.py               # One-command zero-Docker streaming Medallion pipeline
+│   ├── run_local_demo.py             # Pure-Python transformation & aggregation simulator
+│   └── benchmark.py                  # Throughput & simulated lag benchmark
 ├── dashboard/
-│   └── app.py                    # Live Streamlit + Plotly dashboard (SQLite/Postgres/JSON)
-├── spark_jobs/                   # Optional scale-out PySpark Structured Streaming jobs
+│   └── app.py                        # Live Streamlit + Plotly dashboard (SQLite/Postgres/JSON)
+├── spark_jobs/                       # Optional scale-out PySpark Structured Streaming jobs
 │   ├── spark_session.py
 │   ├── bronze_ingestion.py
 │   ├── silver_cleaning.py
 │   └── gold_aggregations.py
 ├── sql/
-│   └── init.sql                  # Optional PostgreSQL Gold warehouse DDL
+│   └── init.sql                      # Optional PostgreSQL Gold warehouse DDL
 ├── tests/
-│   └── test_transformations.py   # Pytest suite (broker, warehouse, pipeline, schemas, Gold)
+│   └── test_transformations.py       # Pytest suite (broker, warehouse, pipeline, schemas, Gold)
 ├── requirements.txt
 ├── requirements-dev.txt
 └── .env.example
@@ -96,39 +131,14 @@ PulseStream/
 
 ---
 
-## 🚀 Quickstart (No Docker Needed)
+## ⚙️ Key Configuration (`.env`)
 
-### 1. Run the Streaming Pipeline Locally (Built-in Python stdlib only)
-
-```bash
-# Run 5 micro-batches (50 events/batch) and populate data/warehouse/pulsestream.db
-python -m scripts.run_pipeline --batches 5 --batch-size 50 --interval 0.5 --reset
-
-# Or run continuously (Ctrl+C to stop cleanly)
-python -m scripts.run_pipeline --batch-size 50 --interval 2
-```
-
-### 2. Run Tests & Benchmark
-
-```bash
-python -m pytest -v
-python -m scripts.benchmark --events 5000
-```
-
-### 3. Launch the Live Dashboard (Optional UI deps)
-
-```bash
-pip install streamlit plotly pandas
-streamlit run dashboard/app.py
-```
-
-The dashboard automatically reads from `data/warehouse/pulsestream.db` (or falls back to PostgreSQL when `WAREHOUSE_BACKEND=postgres`, or local demo JSON files).
-
----
-
-## 📊 Gold Warehouse Tables
-
-- `gold_clickstream_5m`: `total_events`, `view_count`, `add_to_cart_count`, `purchase_count`, `unique_users`, `gross_revenue`, `avg_price`, `conversion_rate`, `avg_latency_ms` per `(window_start, window_end, product_id)`.
-- `gold_market_ohlcv_5m`: `open_price`, `high_price`, `low_price`, `close_price`, `vwap`, `total_volume`, `trade_count`, `avg_spread`, `avg_latency_ms` per `(window_start, window_end, symbol)`.
-- `gold_dlq_summary_5m`: quarantined `error_count` per `(window_start, window_end, stream_name, error_reason)`.
-- `pipeline_checkpoints`: durable per-consumer broker offsets committed after successful Gold upserts.
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `WAREHOUSE_BACKEND` | `sqlite` | Warehouse backend (`sqlite` or `postgres`) |
+| `DATA_DIR` | `./data` | Root directory for Bronze/Silver/DLQ/warehouse files |
+| `WATERMARK_DELAY` | `10 minutes` | Allowed lateness before dropping stale events |
+| `WINDOW_DURATION` | `5 minutes` | Tumbling window size for Gold aggregates |
+| `DUPLICATE_RATE` | `0.05` | Chaos probability of duplicate `event_id` (set `0.0` for real data) |
+| `LATE_EVENT_RATE` | `0.08` | Chaos probability of late timestamps (set `0.0` for real data) |
+| `MALFORMED_RATE` | `0.05` | Chaos probability of malformed payloads (set `0.0` for real data) |
